@@ -1,4 +1,4 @@
-// AX-PM MDM 품목 및 HRP 인사·조직 이벤트 멱등 수신과 참조 조회를 처리한다(MASTER_DATA_STANDARD Phase 3).
+// AX-PM MDM 품목 및 HRP 인사·조직 이벤트 멱등 수신과 참조 조회를 처리한다(PG axedp.pm / SQLite 공용).
 import { NextResponse } from 'next/server';
 import { createDatabase, type AppDatabase } from './db/client';
 
@@ -46,8 +46,40 @@ export async function handleMdmItemUpserted(request: Request): Promise<NextRespo
   }
 
   const ver = parseVersion(event, data);
+  const itemType = String(data.itemType ?? 'PRODUCT');
+  const baseUom = String(data.baseUom ?? 'EA');
+  const status = String(data.status ?? 'ACTIVE');
+  const companyCode = String(data.companyCode ?? 'AX');
+  const db = await getMasterDb();
+
+  if (db.pgPool) {
+    const ins = await db.pgPool.query(
+      'INSERT INTO pm.pm_processed_events (event_id, event_type) VALUES ($1, $2) ON CONFLICT (event_id) DO NOTHING',
+      [eventId, eventType],
+    );
+    if ((ins.rowCount ?? 0) === 0) return NextResponse.json({ status: 'DUPLICATE' });
+
+    const res = await db.pgPool.query(
+      `INSERT INTO pm.pm_item_references
+         (mdm_item_id, item_code, item_name, item_type, base_uom, status, company_code, source_version, updated_at)
+       VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, now())
+       ON CONFLICT (item_code) DO UPDATE SET
+         mdm_item_id = EXCLUDED.mdm_item_id,
+         item_name = EXCLUDED.item_name,
+         item_type = EXCLUDED.item_type,
+         base_uom = EXCLUDED.base_uom,
+         status = EXCLUDED.status,
+         company_code = EXCLUDED.company_code,
+         source_version = EXCLUDED.source_version,
+         updated_at = now()
+       WHERE pm.pm_item_references.source_version <= EXCLUDED.source_version`,
+      [id, itemCode, itemName, itemType, baseUom, status, companyCode, ver],
+    );
+    return NextResponse.json({ status: (res.rowCount ?? 0) > 0 ? 'APPLIED' : 'NOOP_STALE', itemCode });
+  }
+
   const now = Date.now();
-  const { client } = await getMasterDb();
+  const client = db.client!;
   const seen = await client.execute({
     sql: 'SELECT event_id FROM pm_processed_events WHERE event_id = ?',
     args: [eventId],
@@ -68,17 +100,7 @@ export async function handleMdmItemUpserted(request: Request): Promise<NextRespo
             source_version = excluded.source_version,
             updated_at = excluded.updated_at
           WHERE pm_item_references.source_version <= excluded.source_version`,
-    args: [
-      id,
-      itemCode,
-      itemName,
-      String(data.itemType ?? 'PRODUCT'),
-      String(data.baseUom ?? 'EA'),
-      String(data.status ?? 'ACTIVE'),
-      String(data.companyCode ?? 'AX'),
-      ver,
-      now,
-    ],
+    args: [id, itemCode, itemName, itemType, baseUom, status, companyCode, ver, now],
   });
   await client.execute({
     sql: 'INSERT OR IGNORE INTO pm_processed_events (event_id, event_type, processed_at) VALUES (?, ?, ?)',
@@ -100,8 +122,25 @@ export async function handleMdmItemDeactivated(request: Request): Promise<NextRe
   }
 
   const ver = parseVersion(event, data);
+  const status = String(data.status ?? 'INACTIVE');
+  const db = await getMasterDb();
+
+  if (db.pgPool) {
+    const ins = await db.pgPool.query(
+      'INSERT INTO pm.pm_processed_events (event_id, event_type) VALUES ($1, $2) ON CONFLICT (event_id) DO NOTHING',
+      [eventId, eventType],
+    );
+    if ((ins.rowCount ?? 0) === 0) return NextResponse.json({ status: 'DUPLICATE' });
+
+    const res = await db.pgPool.query(
+      'UPDATE pm.pm_item_references SET status = $1, source_version = $2, updated_at = now() WHERE item_code = $3 AND source_version <= $2',
+      [status, ver, itemCode],
+    );
+    return NextResponse.json({ status: (res.rowCount ?? 0) > 0 ? 'APPLIED' : 'NOOP_STALE', itemCode });
+  }
+
   const now = Date.now();
-  const { client } = await getMasterDb();
+  const client = db.client!;
   const seen = await client.execute({
     sql: 'SELECT event_id FROM pm_processed_events WHERE event_id = ?',
     args: [eventId],
@@ -110,7 +149,7 @@ export async function handleMdmItemDeactivated(request: Request): Promise<NextRe
 
   const res = await client.execute({
     sql: 'UPDATE pm_item_references SET status = ?, source_version = ?, updated_at = ? WHERE item_code = ? AND source_version <= ?',
-    args: [String(data.status ?? 'INACTIVE'), ver, now, itemCode, ver],
+    args: [status, ver, now, itemCode, ver],
   });
   await client.execute({
     sql: 'INSERT OR IGNORE INTO pm_processed_events (event_id, event_type, processed_at) VALUES (?, ?, ?)',
@@ -135,9 +174,38 @@ export async function handleHrpSynced(request: Request, kind: 'EMPLOYEE' | 'DEPA
   }
 
   const ver = parseVersion(event, data);
-  const now = Date.now();
   const refKey = `${kind}:${code}`;
-  const { client } = await getMasterDb();
+  const deptCode = data.deptCode ? String(data.deptCode) : null;
+  const companyCode = String(data.companyCode ?? 'AX');
+  const status = String(data.status ?? 'ACTIVE');
+  const db = await getMasterDb();
+
+  if (db.pgPool) {
+    const ins = await db.pgPool.query(
+      'INSERT INTO pm.pm_processed_events (event_id, event_type) VALUES ($1, $2) ON CONFLICT (event_id) DO NOTHING',
+      [eventId, eventType],
+    );
+    if ((ins.rowCount ?? 0) === 0) return NextResponse.json({ status: 'DUPLICATE' });
+
+    const res = await db.pgPool.query(
+      `INSERT INTO pm.pm_hr_references
+         (ref_key, kind, code, name, dept_code, company_code, status, source_version, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
+       ON CONFLICT (ref_key) DO UPDATE SET
+         name = EXCLUDED.name,
+         dept_code = EXCLUDED.dept_code,
+         company_code = EXCLUDED.company_code,
+         status = EXCLUDED.status,
+         source_version = EXCLUDED.source_version,
+         updated_at = now()
+       WHERE pm.pm_hr_references.source_version <= EXCLUDED.source_version`,
+      [refKey, kind, code, name, deptCode, companyCode, status, ver],
+    );
+    return NextResponse.json({ status: (res.rowCount ?? 0) > 0 ? 'APPLIED' : 'NOOP_STALE', code });
+  }
+
+  const now = Date.now();
+  const client = db.client!;
   const seen = await client.execute({
     sql: 'SELECT event_id FROM pm_processed_events WHERE event_id = ?',
     args: [eventId],
@@ -156,17 +224,7 @@ export async function handleHrpSynced(request: Request, kind: 'EMPLOYEE' | 'DEPA
             source_version = excluded.source_version,
             updated_at = excluded.updated_at
           WHERE pm_hr_references.source_version <= excluded.source_version`,
-    args: [
-      refKey,
-      kind,
-      code,
-      name,
-      data.deptCode ? String(data.deptCode) : null,
-      String(data.companyCode ?? 'AX'),
-      String(data.status ?? 'ACTIVE'),
-      ver,
-      now,
-    ],
+    args: [refKey, kind, code, name, deptCode, companyCode, status, ver, now],
   });
   await client.execute({
     sql: 'INSERT OR IGNORE INTO pm_processed_events (event_id, event_type, processed_at) VALUES (?, ?, ?)',
@@ -176,7 +234,15 @@ export async function handleHrpSynced(request: Request, kind: 'EMPLOYEE' | 'DEPA
 }
 
 export async function handleListMasterRefs(): Promise<NextResponse> {
-  const { client } = await getMasterDb();
+  const db = await getMasterDb();
+  if (db.pgPool) {
+    const [items, hr] = await Promise.all([
+      db.pgPool.query('SELECT mdm_item_id, item_code, item_name, item_type, base_uom, status, company_code, source_version FROM pm.pm_item_references ORDER BY item_code ASC'),
+      db.pgPool.query('SELECT ref_key, kind, code, name, dept_code, company_code, status, source_version FROM pm.pm_hr_references ORDER BY kind ASC, code ASC'),
+    ]);
+    return NextResponse.json({ items: items.rows, hr: hr.rows });
+  }
+  const client = db.client!;
   const [items, hr] = await Promise.all([
     client.execute('SELECT mdm_item_id, item_code, item_name, item_type, base_uom, status, company_code, source_version FROM pm_item_references ORDER BY item_code ASC'),
     client.execute('SELECT ref_key, kind, code, name, dept_code, company_code, status, source_version FROM pm_hr_references ORDER BY kind ASC, code ASC'),
