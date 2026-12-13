@@ -31,6 +31,19 @@ export function createDatabase(config: DatabaseConfig = {}): AppDatabase {
     db,
     async initialize() {
       await client.executeMultiple(schemaDdl);
+      const alterColumns = [
+        "ALTER TABLE projects ADD COLUMN company_code TEXT NOT NULL DEFAULT 'AX'",
+        'ALTER TABLE projects ADD COLUMN dept_code TEXT',
+        'ALTER TABLE projects ADD COLUMN owner_emp_no TEXT',
+        'ALTER TABLE projects ADD COLUMN mdm_item_code TEXT',
+      ];
+      for (const sql of alterColumns) {
+        try {
+          await client.execute(sql);
+        } catch {
+          // 이미 컬럼이 존재하면 무시한다.
+        }
+      }
     },
     async close() {
       client.close();
