@@ -28,6 +28,7 @@ const SESSION_COOKIE = 'demo_session';
 const BOOTSTRAP_COOKIE = 'demo_bootstrap';
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const BOOTSTRAP_TTL_MS = 10 * 60 * 1000;
+const LEGAL_STATUS_CHECK_AGE_MS = 3 * 24 * 60 * 60 * 1000;
 
 export class ApiError extends Error {
   constructor(
@@ -666,7 +667,9 @@ export class DemoService {
         currentRevisionLabel: syntheticFpcbProject.currentRevisionLabel,
         productionDate: syntheticFpcbProject.productionDate,
         launchDate: syntheticFpcbProject.launchDate,
-        legalStatusCheckedAt: syntheticFpcbProject.legalStatusCheckedAt,
+        // Seed the legal-status check relative to the session start ("3일 전" in the demo copy),
+        // so the 7-day freshness rule does not expire the demo after a fixed calendar date.
+        legalStatusCheckedAt: new Date(now.getTime() - LEGAL_STATUS_CHECK_AGE_MS).toISOString(),
         version: 1, createdAt: now, updatedAt: now,
       },
       gates: syntheticFpcbProject.gates.map((gate) => ({
